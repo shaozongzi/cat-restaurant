@@ -1,0 +1,905 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>喵餐厅 - 料理Demo</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #2C1810; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; overflow: hidden; font-family: 'Microsoft YaHei', sans-serif; }
+canvas { display: block; }
+#hud { position: fixed; top: 16px; left: 0; right: 0; display: flex; justify-content: center; gap: 20px; pointer-events: none; z-index: 10; }
+.hud-item { background: rgba(255,255,255,0.95); border-radius: 20px; padding: 7px 20px; font-size: 16px; font-weight: bold; color: #5D3A1A; display: flex; align-items: center; gap: 8px; border: 3px solid #D4A574; }
+#upgrade-panel { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: rgba(50,25,5,0.95); border-radius: 16px; padding: 10px 20px; display: flex; gap: 10px; border: 3px solid #D4A574; z-index: 10; }
+.upg-btn { background: linear-gradient(135deg, #FF8C42, #FF6B6B); color: white; border: none; border-radius: 10px; padding: 8px 14px; font-size: 12px; font-weight: bold; cursor: pointer; transition: transform 0.1s; font-family: inherit; }
+.upg-btn:hover { transform: scale(1.05); }
+.upg-btn:disabled { background: #555; cursor: not-allowed; transform: none; color: #aaa; }
+#tips { position: fixed; bottom: 76px; left: 50%; transform: translateX(-50%); background: rgba(255,255,255,0.92); border-radius: 10px; padding: 5px 18px; font-size: 12px; color: #5D3A1A; border: 2px solid #D4A574; pointer-events: none; white-space: nowrap; z-index: 10; }
+#tutorial { position: fixed; top: 76px; left: 50%; transform: translateX(-50%); background: rgba(255,240,200,0.97); border-radius: 14px; padding: 12px 24px; font-size: 13px; color: #5D3A1A; border: 3px solid #D4A574; text-align: center; max-width: 420px; line-height: 1.7; pointer-events: none; z-index: 10; display: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">
+  <div class="hud-item"><span>🪙</span> <span id="money-disp">0</span></div>
+  <div class="hud-item"><span>🧾</span> 完成: <span id="served-disp">0</span></div>
+  <div class="hud-item"><span>📦</span> 手持: <span id="held-disp">空</span></div>
+</div>
+<div id="tips">WASD 移动 | 空格 拾取/放食材 | 1 给顾客 | ESC 丢弃</div>
+<div id="upgrade-panel">
+  <button class="upg-btn" id="upg1" onclick="doUpgrade(1)">🔗 鸡蛋流水线 (100)</button>
+  <button class="upg-btn" id="upg2" onclick="doUpgrade(2)">🤖 员工 (200)</button>
+  <button class="upg-btn" id="upg3" onclick="doUpgrade(3)">🔗 培根流水线 (150)</button>
+</div>
+<div id="tutorial"></div>
+<script>
+// ===== 画布 =====
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = 960, H = 600;
+canvas.width = W; canvas.height = H;
+
+// ===== 等距参数 =====
+// TILE_W/H 是菱形宽高（像素）
+// 世界坐标系：x向右、y向下，等距投影到屏幕
+// 屏幕原点(x=0,y=0)在左上角
+// 投影公式：屏幕x = (wx - wy) * (TILE_W/2) + offsetX
+//           屏幕y = (wx + wy) * (TILE_H/2) + offsetY
+const TILE_W = 64, TILE_H = 32;
+const OFFSET_X = 480;   // 地图原点的屏幕x偏移（居中）
+const OFFSET_Y = 40;    // 地图原点的屏幕y偏移（顶部留白）
+
+function toScreen(wx, wy) {
+  return {
+    x: (wx - wy) * (TILE_W / 2) + OFFSET_X,
+    y: (wx + wy) * (TILE_H / 2) + OFFSET_Y,
+  };
+}
+
+// ===== 地图 =====
+const MAP_W = 25, MAP_H = 18;
+// 0=地板 1=墙/隔断 2=煎锅 3=烤架 4=售卖台 5=顾客等候 6=垃圾桶 7=鸡蛋源 8=培根源
+const MAP = Array.from({length: MAP_H}, () => new Array(MAP_W).fill(0));
+// 食材区右边隔断 x=19-20
+for (let y = 2; y <= 13; y++) { MAP[y][19] = 1; MAP[y][20] = 1; }
+// 加工区左边隔断 x=1-2
+for (let y = 2; y <= 13; y++) { MAP[y][1] = 1; MAP[y][2] = 1; }
+// 售卖台 y=14
+for (let x = 4; x <= 18; x++) { MAP[14][x] = 4; MAP[15][x] = 4; }
+// 顾客等候区 y=12-13
+for (let x = 4; x <= 18; x++) { MAP[12][x] = 5; MAP[13][x] = 5; }
+// 垃圾桶
+MAP[14][3] = 6; MAP[15][3] = 6;
+// 煎锅 x=4 y=4,5,6
+MAP[4][4] = 2; MAP[5][4] = 2; MAP[6][4] = 2;
+// 烤架 x=4 y=8,9,10
+MAP[8][4] = 2; MAP[9][4] = 2; MAP[10][4] = 2;
+// 鸡蛋源 x=21 y=4,5,6
+MAP[4][21] = 7; MAP[5][21] = 7; MAP[6][21] = 7;
+// 培根源 x=21 y=8,9,10（锁定）
+MAP[8][21] = 8; MAP[9][21] = 8; MAP[10][21] = 8;
+
+// ===== 颜色 =====
+const FOOD = {
+  egg:   { c:'#FFF5CC', b:'#D4B87A', dc:'#F4C430', db:'#C08010', emoji:'🥚' },
+  bacon: { c:'#FF8888', b:'#CC4444', dc:'#CC2200', db:'#880000', emoji:'🥓' },
+};
+const COLORS = {
+  floor1:'#E8D5B0', floor2:'#DCC89A', floorEdge:'#C4AE7A',
+  wall:'#8B6914', wallTop:'#D4A017', wallSide:'#6B4C20',
+  counter:'#8B5A2B', counterTop:'#D4A574',
+  cat:'#F4A460', catDark:'#D4834A', catLight:'#FFE4C4',
+  catEyes:'#222', catNose:'#FF9999',
+  gold:'#FFD700', goldDark:'#B8860B',
+  customer:['#FF9999','#99CCFF','#99FF99','#FFCC99','#CC99FF'],
+  staff:'#9DC8E8',
+};
+const COOK_TIME = 180; // 3秒
+
+// ===== 粒子 =====
+let particles = [];
+function spawnParticle(wx, wy, color, text, count) {
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const spd = 0.4 + Math.random() * 2;
+    particles.push({
+      wx, wy, color, text,
+      vx: Math.cos(a) * spd, vy: Math.sin(a) * spd - 1.5,
+      life: 50, maxLife: 50,
+      size: text ? 15 : 4 + Math.random() * 4,
+      grav: 0.12,
+    });
+  }
+}
+function updateParticles() {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.wx += p.vx; p.wy += p.vy; p.vy += p.grav; p.life--;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+function drawParticles() {
+  particles.forEach(p => {
+    const s = toScreen(p.wx, p.wy);
+    const a = p.life / p.maxLife;
+    ctx.save(); ctx.globalAlpha = a;
+    if (p.text) {
+      ctx.font = `bold ${p.size}px Arial`;
+      ctx.fillStyle = p.color;
+      ctx.textAlign = 'center';
+      ctx.fillText(p.text, s.x, s.y);
+    } else {
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, p.size * a, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  });
+}
+
+// ===== 玩家 =====
+const player = { wx: 18, wy: 5, speed: 0.12, held: [], bobPhase: 0, facing: 'right' };
+// 初始位置在食材区旁边，方便一开始就看到+操作
+const keys = {};
+let lastInteract = 0;
+
+window.addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  if (e.key === ' ') { e.preventDefault(); interact(); }
+  if (e.key === '1') giveToCustomer();
+  if (e.key === 'Escape') { if (player.held.length) { player.held.pop(); updateHeldUI(); spawnParticle(player.wx, player.wy, '#888', '🗑', 5); } }
+});
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+function updateHeldUI() {
+  const el = document.getElementById('held-disp');
+  if (player.held.length === 0) { el.textContent = '空'; el.style.color = '#aaa'; }
+  else {
+    const foods = player.held.map(h => FOOD[h.type].emoji).join('');
+    const state = player.held[0].state;
+    el.textContent = foods + (state === 'done' ? ' ✅' : ' ⏳');
+    el.style.color = state === 'done' ? '#E8A020' : '#8B6914';
+  }
+}
+
+// ===== 食材源 =====
+const sources = [
+  { wx:21.5, wy:4.5, type:'egg',   name:'鸡蛋', unlocked:true  },
+  { wx:21.5, wy:5.5, type:'egg',   name:'鸡蛋', unlocked:true  },
+  { wx:21.5, wy:6.5, type:'egg',   name:'鸡蛋', unlocked:true  },
+  { wx:21.5, wy:8.5, type:'bacon', name:'培根', unlocked:false },
+  { wx:21.5, wy:9.5, type:'bacon', name:'培根', unlocked:false },
+  { wx:21.5, wy:10.5,type:'bacon', name:'培根', unlocked:false },
+];
+
+// ===== 加工站 =====
+const stations = [
+  { wx:4.5, wy:4.5, accepts:'egg',   cookTime:COOK_TIME,     progress:0, state:'idle', label:'煎锅', icon:'🍳' },
+  { wx:4.5, wy:5.5, accepts:'egg',   cookTime:COOK_TIME,     progress:0, state:'idle', label:'煎锅', icon:'🍳' },
+  { wx:4.5, wy:6.5, accepts:'egg',   cookTime:COOK_TIME,     progress:0, state:'idle', label:'煎锅', icon:'🍳' },
+  { wx:4.5, wy:8.5, accepts:'bacon', cookTime:COOK_TIME*1.5, progress:0, state:'idle', label:'烤架', icon:'🔥' },
+  { wx:4.5, wy:9.5, accepts:'bacon', cookTime:COOK_TIME*1.5, progress:0, state:'idle', label:'烤架', icon:'🔥' },
+  { wx:4.5, wy:10.5,accepts:'bacon', cookTime:COOK_TIME*1.5, progress:0, state:'idle', label:'烤架', icon:'🔥' },
+];
+
+// ===== 升级 =====
+const upgrades = {
+  eggConveyor:  { cost:100, unlocked:false },
+  employee:     { cost:200, unlocked:false },
+  baconConveyor:{ cost:150, unlocked:false },
+};
+function doUpgrade(id) {
+  if (id===1 && money>=100 && !upgrades.eggConveyor.unlocked) {
+    money-=100; upgrades.eggConveyor.unlocked=true;
+    document.getElementById('upg1').textContent='✅ 鸡蛋流水线';
+    document.getElementById('upg1').disabled=true;
+    spawnParticle(10,10,COLORS.gold,'🔗 鸡蛋流水线已解锁!',14);
+  }
+  if (id===2 && money>=200 && !upgrades.employee.unlocked) {
+    money-=200; upgrades.employee.unlocked=true;
+    document.getElementById('upg2').textContent='✅ 员工已解锁';
+    document.getElementById('upg2').disabled=true;
+    spawnParticle(10,10,'#9DC8E8','🤖 员工已解锁!',14);
+  }
+  if (id===3 && money>=150 && !upgrades.baconConveyor.unlocked && upgrades.eggConveyor.unlocked) {
+    money-=150; upgrades.baconConveyor.unlocked=true;
+    sources.forEach(s=>{ if(s.type==='bacon') s.unlocked=true; });
+    document.getElementById('upg3').textContent='✅ 培根流水线';
+    document.getElementById('upg3').disabled=true;
+    spawnParticle(10,10,'#FF8888','🥓 培根已解锁!',14);
+  }
+  document.getElementById('money-disp').textContent=money;
+  checkUpgrades();
+  checkTutorial();
+}
+function checkUpgrades() {
+  document.getElementById('upg1').disabled = money<100 || upgrades.eggConveyor.unlocked;
+  document.getElementById('upg2').disabled = money<200 || upgrades.employee.unlocked;
+  document.getElementById('upg3').disabled = money<150 || upgrades.baconConveyor.unlocked || !upgrades.eggConveyor.unlocked;
+}
+
+// ===== 顾客 =====
+let customers = [];
+let servedCount = 0;
+let money = 0;
+let customerTimer = 0;
+const CUSTOMER_SPAWN = 300;
+const CUSTOMER_POSITIONS = [
+  {wx:7,  wy:12.5}, {wx:9,  wy:12.5}, {wx:11, wy:12.5},
+  {wx:13, wy:12.5}, {wx:15, wy:12.5}, {wx:17, wy:12.5},
+];
+function spawnCustomer() {
+  if (customers.length >= 5) return;
+  const pos = customers.length;
+  if (pos >= CUSTOMER_POSITIONS.length) return;
+  const cp = CUSTOMER_POSITIONS[pos];
+  const type = money < 150 ? 'egg' : (Math.random() < 0.5 ? 'egg' : 'bacon');
+  customers.push({
+    wx:cp.wx, wy:cp.wy,
+    targetWx:cp.wx, targetWy:cp.wy,
+    type, state:'waiting',
+    color:COLORS.customer[pos % COLORS.customer.length],
+    bobPhase:Math.random()*Math.PI*2, eatTimer:0, speed:0.07,
+  });
+}
+function updateCustomers() {
+  customerTimer++;
+  if (customerTimer >= CUSTOMER_SPAWN) { customerTimer = 0; spawnCustomer(); }
+  customers.forEach((c,i) => {
+    c.bobPhase += 0.08;
+    const dx = c.targetWx - c.wx, dy = c.targetWy - c.wy;
+    if (Math.abs(dx) > 0.05) c.wx += dx * c.speed;
+    if (Math.abs(dy) > 0.05) c.wy += dy * c.speed;
+    if (c.state === 'eating') {
+      c.eatTimer--;
+      if (c.eatTimer <= 0) {
+        c.state = 'leaving';
+        c.targetWx = 0; c.targetWy = 16;
+        const reward = c.type==='egg' ? 15 : 25;
+        money += reward; servedCount++;
+        document.getElementById('money-disp').textContent=money;
+        document.getElementById('served-disp').textContent=servedCount;
+        spawnParticle(c.wx, c.wy, COLORS.gold, '+'+reward, 12);
+        // 队列前移
+        customers.forEach((c2,j) => {
+          if (j>0 && c2.state==='waiting') {
+            c2.targetWx = CUSTOMER_POSITIONS[j-1].wx;
+            c2.targetWy = CUSTOMER_POSITIONS[j-1].wy;
+          }
+        });
+        checkTutorial();
+      }
+    }
+    if (c.state==='leaving' && c.wy > 15) customers.splice(i,1);
+  });
+}
+function giveToCustomer() {
+  if (!player.held.length) return;
+  const food = player.held[0];
+  const closest = customers
+    .filter(c => c.state==='waiting' && c.type===food.type)
+    .map(c => ({c, d:Math.hypot(player.wx-c.wx, player.wy-c.wy)}))
+    .filter(x=>x.d < 5)
+    .sort((a,b)=>a.d-b.d)[0];
+  if (closest) {
+    closest.c.state='eating'; closest.c.eatTimer=150;
+    player.held.shift();
+    updateHeldUI();
+    spawnParticle(closest.c.wx, closest.c.wy, '#FFE066', '😋', 8);
+  }
+}
+
+// ===== 交互 =====
+function interact() {
+  if (Date.now() - lastInteract < 300) return;
+  lastInteract = Date.now();
+  // 食材源
+  for (const src of sources) {
+    if (!src.unlocked) continue;
+    if (Math.hypot(player.wx-src.wx, player.wy-src.wy) < 1.8) {
+      if (player.held.length < 3) {
+        player.held.push({type:src.type, state:'raw'});
+        updateHeldUI();
+        spawnParticle(src.wx, src.wy, FOOD[src.type].c, '📦', 7);
+        return;
+      }
+    }
+  }
+  // 加工站
+  for (const st of stations) {
+    if (Math.hypot(player.wx-st.wx, player.wy-st.wy) < 1.8) {
+      if (st.state==='idle') {
+        const myFood = player.held.find(h => h.type===st.accepts && h.state==='raw');
+        if (myFood) {
+          player.held = player.held.filter(h=>h!==myFood);
+          st.progress=1; st.state='cooking';
+          updateHeldUI();
+          spawnParticle(st.wx, st.wy, '#FFD700', '🔥', 10);
+          return;
+        }
+      } else if (st.state==='done') {
+        if (player.held.length < 3) {
+          player.held.push({type:st.accepts, state:'done'});
+          st.progress=0; st.state='idle';
+          updateHeldUI();
+          spawnParticle(st.wx, st.wy, '#FFE066', '✨', 10);
+          return;
+        }
+      }
+    }
+  }
+}
+
+// ===== 员工 =====
+const employee = { wx:8, wy:6, state:'idle', bobPhase:0, holding:null, target:null };
+function updateEmployee() {
+  if (!upgrades.employee.unlocked) return;
+  employee.bobPhase += 0.07;
+  if (employee.state==='idle') {
+    const done = stations.find(s=>s.state==='done');
+    if (done) { employee.state='to_station'; employee.target=done; }
+  }
+  if (employee.state==='to_station' && employee.target) {
+    const dx=employee.target.wx-employee.wx, dy=employee.target.wy-employee.wy;
+    const d=Math.hypot(dx,dy);
+    if (d>0.4) { employee.wx+=dx/d*0.08; employee.wy+=dy/d*0.08; }
+    else {
+      employee.target.state='idle'; employee.target.progress=0;
+      employee.holding={type:employee.target.accepts, state:'done'};
+      employee.state='to_counter'; employee.target=null;
+    }
+  }
+  if (employee.state==='to_counter') {
+    const dx=11-employee.wx, dy=13.5-employee.wy;
+    const d=Math.hypot(dx,dy);
+    if (d>0.4) { employee.wx+=dx/d*0.09; employee.wy+=dy/d*0.09; }
+    else {
+      if (employee.holding) {
+        const hungry = customers.find(c=>c.state==='waiting' && c.type===employee.holding.type);
+        if (hungry) {
+          hungry.state='eating'; hungry.eatTimer=150;
+          const reward = hungry.type==='egg' ? 15 : 25;
+          money+=reward; servedCount++;
+          document.getElementById('money-disp').textContent=money;
+          document.getElementById('served-disp').textContent=servedCount;
+          spawnParticle(hungry.wx, hungry.wy, COLORS.gold, '+'+reward, 12);
+        }
+      }
+      employee.holding=null; employee.state='idle';
+    }
+  }
+}
+
+// ===== 流水线 =====
+function updateConveyor() {
+  if (upgrades.eggConveyor.unlocked) {
+    stations.filter(s=>s.accepts==='egg' && s.state==='idle')
+      .forEach(s=>{ if(Math.random()<0.0005) { s.progress=1; s.state='cooking'; spawnParticle(s.wx,s.wy,'#FFF5CC','→',4); } });
+  }
+  if (upgrades.baconConveyor.unlocked) {
+    stations.filter(s=>s.accepts==='bacon' && s.state==='idle')
+      .forEach(s=>{ if(Math.random()<0.0004) { s.progress=1; s.state='cooking'; spawnParticle(s.wx,s.wy,'#FF8888','→',4); } });
+  }
+}
+function updateStations() {
+  stations.forEach(st=>{
+    if (st.state==='cooking') {
+      st.progress++;
+      if (st.progress >= st.cookTime) {
+        st.state='done';
+        spawnParticle(st.wx, st.wy, COLORS.gold, '✨', 12);
+      }
+    }
+  });
+}
+
+// ===== 地图绘制 =====
+function drawIsoTile(sx, sy, fillColor, strokeColor) {
+  ctx.fillStyle = fillColor;
+  ctx.strokeStyle = strokeColor;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(sx, sy - TILE_H/2);
+  ctx.lineTo(sx + TILE_W/2, sy);
+  ctx.lineTo(sx, sy + TILE_H/2);
+  ctx.lineTo(sx - TILE_W/2, sy);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+}
+
+function drawFloorTile(wx, wy, s, tile) {
+  const isAlt = (Math.floor(wx) + Math.floor(wy)) % 2 === 0;
+  const floorC = isAlt ? COLORS.floor1 : COLORS.floor2;
+
+  // 地板或特殊地面
+  if (tile===0 || tile===5 || tile===7 || tile===8) {
+    drawIsoTile(s.x, s.y, floorC, COLORS.floorEdge);
+  }
+
+  // 鸡蛋源
+  if (tile===7) {
+    drawIsoTile(s.x, s.y, floorC, COLORS.floorEdge);
+    ctx.fillStyle='#FFF5CC'; ctx.strokeStyle='#D4B87A'; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.ellipse(s.x, s.y-6, 14, 9, 0, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+    ctx.font='bold 10px Arial'; ctx.textAlign='center'; ctx.fillStyle='#8B6914';
+    ctx.fillText('🥚 鸡蛋', s.x, s.y+10);
+  }
+
+  // 培根源
+  if (tile===8) {
+    drawIsoTile(s.x, s.y, floorC, COLORS.floorEdge);
+    if (upgrades.baconConveyor.unlocked) {
+      ctx.fillStyle='#FF8888'; ctx.strokeStyle='#CC4444'; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.roundRect(s.x-14, s.y-7, 28, 14, 5); ctx.fill(); ctx.stroke();
+      ctx.font='bold 10px Arial'; ctx.textAlign='center'; ctx.fillStyle='#fff';
+      ctx.fillText('🥓 培根', s.x, s.y+10);
+    } else {
+      ctx.fillStyle='rgba(50,50,50,0.65)'; ctx.strokeStyle='#333'; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.roundRect(s.x-14, s.y-7, 28, 14, 5); ctx.fill(); ctx.stroke();
+      ctx.font='bold 18px Arial'; ctx.textAlign='center'; ctx.fillStyle='#FFD700';
+      ctx.fillText('🔒', s.x, s.y+5);
+      ctx.font='9px Arial'; ctx.fillStyle='#aaa'; ctx.fillText('培根', s.x, s.y+16);
+    }
+  }
+
+  // 顾客等候区
+  if (tile===5) {
+    drawIsoTile(s.x, s.y, '#D8E8C8', '#B8C898');
+  }
+
+  // 墙
+  if (tile===1) {
+    const h = 30;
+    // 侧面
+    ctx.fillStyle = COLORS.wallSide;
+    ctx.beginPath();
+    ctx.moveTo(s.x - TILE_W/2, s.y);
+    ctx.lineTo(s.x, s.y + TILE_H/2);
+    ctx.lineTo(s.x, s.y + TILE_H/2 - h);
+    ctx.lineTo(s.x - TILE_W/2, s.y - h);
+    ctx.closePath(); ctx.fill();
+    // 正面
+    ctx.fillStyle = COLORS.wall;
+    ctx.beginPath();
+    ctx.moveTo(s.x, s.y + TILE_H/2);
+    ctx.lineTo(s.x + TILE_W/2, s.y);
+    ctx.lineTo(s.x + TILE_W/2, s.y - h);
+    ctx.lineTo(s.x, s.y + TILE_H/2 - h);
+    ctx.closePath(); ctx.fill();
+    // 顶面
+    ctx.fillStyle = COLORS.wallTop;
+    ctx.beginPath();
+    ctx.moveTo(s.x, s.y - TILE_H/2 - h);
+    ctx.lineTo(s.x + TILE_W/2, s.y - h);
+    ctx.lineTo(s.x, s.y + TILE_H/2 - h);
+    ctx.lineTo(s.x - TILE_W/2, s.y - h);
+    ctx.closePath(); ctx.fill();
+  }
+
+  // 煎锅/烤架
+  if (tile===2) {
+    const st = stations.find(x => x.wx === wx+0.5 && x.wy === wy+0.5);
+    drawStation(wx, wy, s, st);
+  }
+
+  // 售卖台
+  if (tile===4) {
+    const h = 22;
+    // 侧面
+    ctx.fillStyle = COLORS.counter;
+    ctx.beginPath();
+    ctx.moveTo(s.x - TILE_W/2, s.y);
+    ctx.lineTo(s.x, s.y + TILE_H/2);
+    ctx.lineTo(s.x, s.y + TILE_H/2 - h);
+    ctx.lineTo(s.x - TILE_W/2, s.y - h);
+    ctx.closePath(); ctx.fill();
+    // 正面
+    ctx.fillStyle = '#6B4020';
+    ctx.beginPath();
+    ctx.moveTo(s.x, s.y + TILE_H/2);
+    ctx.lineTo(s.x + TILE_W/2, s.y);
+    ctx.lineTo(s.x + TILE_W/2, s.y - h);
+    ctx.lineTo(s.x, s.y + TILE_H/2 - h);
+    ctx.closePath(); ctx.fill();
+    // 顶面
+    ctx.fillStyle = COLORS.counterTop;
+    ctx.beginPath();
+    ctx.moveTo(s.x, s.y - TILE_H/2 - h);
+    ctx.lineTo(s.x + TILE_W/2, s.y - h);
+    ctx.lineTo(s.x, s.y + TILE_H/2 - h);
+    ctx.lineTo(s.x - TILE_W/2, s.y - h);
+    ctx.closePath(); ctx.fill();
+    // 木纹
+    ctx.strokeStyle='rgba(139,90,43,0.3)'; ctx.lineWidth=1;
+    for (let i=-1; i<=1; i++) {
+      ctx.beginPath();
+      ctx.moveTo(s.x+i*10, s.y - TILE_H/2 - h);
+      ctx.lineTo(s.x+i*7, s.y + TILE_H/2 - h);
+      ctx.stroke();
+    }
+  }
+
+  // 垃圾桶
+  if (tile===6) {
+    drawIsoTile(s.x, s.y, '#D8D0C0', '#B0A890');
+    ctx.fillStyle='#607060';
+    ctx.beginPath(); ctx.roundRect(s.x-10, s.y-20, 20, 26, 4); ctx.fill();
+    ctx.fillStyle='#506050';
+    ctx.beginPath(); ctx.roundRect(s.x-12, s.y-24, 24, 8, 3); ctx.fill();
+    ctx.font='13px Arial'; ctx.textAlign='center'; ctx.fillStyle='#fff';
+    ctx.fillText('🗑', s.x, s.y-8);
+    ctx.font='9px Arial'; ctx.fillStyle='#888';
+    ctx.fillText('丢弃', s.x, s.y+10);
+  }
+}
+
+function drawStation(wx, wy, s, st) {
+  if (!st) return;
+  const h = 22;
+  const baseC = st.accepts==='egg' ? '#8B6914' : '#5C3A1A';
+
+  // 台座顶面
+  ctx.fillStyle = baseC;
+  ctx.beginPath();
+  ctx.moveTo(s.x, s.y - TILE_H/2 - h);
+  ctx.lineTo(s.x + TILE_W/2, s.y - h);
+  ctx.lineTo(s.x, s.y + TILE_H/2 - h);
+  ctx.lineTo(s.x - TILE_W/2, s.y - h);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle='#333'; ctx.lineWidth=1; ctx.stroke();
+
+  // 煎锅
+  if (st.accepts==='egg') {
+    ctx.fillStyle='#222';
+    ctx.beginPath(); ctx.ellipse(s.x, s.y-h, 16, 9, 0, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle='#555'; ctx.lineWidth=2; ctx.stroke();
+    if (st.state==='cooking') {
+      const prog = st.progress / st.cookTime;
+      ctx.fillStyle='#FFF5CC';
+      ctx.beginPath(); ctx.ellipse(s.x, s.y-h, 13, 7, 0, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle='#E8A020';
+      ctx.beginPath(); ctx.ellipse(s.x, s.y-h, 13*prog, 7*prog, 0, 0, Math.PI*2); ctx.fill();
+    }
+    if (st.state==='done') {
+      ctx.fillStyle='#F4C430'; ctx.strokeStyle='#C08010'; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.ellipse(s.x, s.y-h, 14, 8, 0, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+      // 闪光
+      ctx.fillStyle='rgba(255,255,150,0.4)';
+      ctx.beginPath(); ctx.ellipse(s.x-4, s.y-h-3, 5, 3, -0.5, 0, Math.PI*2); ctx.fill();
+    }
+  } else {
+    // 烤架
+    ctx.fillStyle='#1a1a1a';
+    ctx.beginPath(); ctx.roundRect(s.x-15, s.y-h+4, 30, 14, 3); ctx.fill();
+    for (let i=-2; i<=2; i++) {
+      ctx.strokeStyle='#444'; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.moveTo(s.x+i*6, s.y-h+5); ctx.lineTo(s.x+i*6, s.y-h+15); ctx.stroke();
+    }
+    if (st.state==='cooking') {
+      const prog = st.progress / st.cookTime;
+      ctx.fillStyle='#CC4444';
+      ctx.beginPath(); ctx.roundRect(s.x-13, s.y-h+5, 26*prog, 8, 2); ctx.fill();
+    }
+    if (st.state==='done') {
+      ctx.fillStyle='#8B0000'; ctx.strokeStyle='#660000'; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.roundRect(s.x-12, s.y-h+5, 24, 8, 2); ctx.fill(); ctx.stroke();
+    }
+  }
+
+  // 进度条
+  if (st.state==='cooking') {
+    const prog = st.progress / st.cookTime;
+    const bw=36, bh=5;
+    ctx.fillStyle='#333';
+    ctx.beginPath(); ctx.roundRect(s.x-bw/2, s.y-14, bw, bh, 2); ctx.fill();
+    ctx.fillStyle=st.accepts==='egg'?'#FFD700':'#FF6666';
+    ctx.beginPath(); ctx.roundRect(s.x-bw/2, s.y-14, bw*prog, bh, 2); ctx.fill();
+  }
+
+  // 标签
+  ctx.font='bold 9px Arial'; ctx.textAlign='center'; ctx.fillStyle='#fff';
+  ctx.fillText(st.label, s.x, s.y+8);
+}
+
+// ===== 猫咪玩家 =====
+function drawPlayer() {
+  const s = toScreen(player.wx, player.wy);
+  const bob = Math.sin(player.bobPhase) * 2.5;
+  player.bobPhase += 0.12;
+
+  // 地面光圈（标记玩家位置）
+  ctx.fillStyle='rgba(255,200,80,0.25)';
+  ctx.beginPath(); ctx.ellipse(s.x, s.y+12, 22, 10, 0, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle='rgba(255,200,80,0.5)'; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.ellipse(s.x, s.y+12, 22, 10, 0, 0, Math.PI*2); ctx.stroke();
+
+  // 阴影
+  ctx.fillStyle='rgba(0,0,0,0.15)';
+  ctx.beginPath(); ctx.ellipse(s.x, s.y+10, 16, 6, 0, 0, Math.PI*2); ctx.fill();
+
+  // 身体
+  ctx.fillStyle=COLORS.cat; ctx.strokeStyle=COLORS.catDark; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.ellipse(s.x, s.y+bob, 17, 21, 0, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+
+  // 肚子
+  ctx.fillStyle=COLORS.catLight;
+  ctx.beginPath(); ctx.ellipse(s.x, s.y+6+bob, 10, 12, 0, 0, Math.PI*2); ctx.fill();
+
+  // 耳朵
+  ctx.fillStyle=COLORS.cat;
+  ctx.beginPath(); ctx.ellipse(s.x-12, s.y-14+bob, 9, 10, -0.4, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(s.x+12, s.y-14+bob, 9, 10, 0.4, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle='#FFCBA4';
+  ctx.beginPath(); ctx.ellipse(s.x-12, s.y-13+bob, 5, 6, -0.4, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(s.x+12, s.y-13+bob, 5, 6, 0.4, 0, Math.PI*2); ctx.fill();
+
+  // 眼睛
+  ctx.fillStyle=COLORS.catEyes;
+  ctx.beginPath(); ctx.ellipse(s.x-6, s.y-7+bob, 4, 5, 0, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(s.x+6, s.y-7+bob, 4, 5, 0, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle='#fff';
+  ctx.beginPath(); ctx.arc(s.x-4, s.y-9+bob, 2, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(s.x+8, s.y-9+bob, 2, 0, Math.PI*2); ctx.fill();
+
+  // 腮红
+  ctx.fillStyle='rgba(255,150,130,0.4)';
+  ctx.beginPath(); ctx.ellipse(s.x-11, s.y-1+bob, 6, 4, 0, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(s.x+11, s.y-1+bob, 6, 4, 0, 0, Math.PI*2); ctx.fill();
+
+  // 鼻子+嘴巴
+  ctx.fillStyle=COLORS.catNose;
+  ctx.beginPath(); ctx.ellipse(s.x, s.y+1+bob, 3, 2.5, 0, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle=COLORS.catDark; ctx.lineWidth=1.5; ctx.lineCap='round';
+  ctx.beginPath(); ctx.moveTo(s.x,s.y+3+bob); ctx.lineTo(s.x-4,s.y+6+bob); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(s.x,s.y+3+bob); ctx.lineTo(s.x+4,s.y+6+bob); ctx.stroke();
+
+  // 手
+  ctx.fillStyle=COLORS.cat;
+  ctx.beginPath(); ctx.ellipse(s.x-16, s.y+5+bob, 5, 4, 0, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(s.x+16, s.y+5+bob, 5, 4, 0, 0, Math.PI*2); ctx.fill();
+
+  // 手里食材（摞在头顶上方）
+  if (player.held.length > 0) {
+    for (let i=0; i<player.held.length; i++) {
+      const h = player.held[i];
+      const fx = s.x + (i - (player.held.length-1)/2) * 14;
+      const fy = s.y - 28 - i * 12 + bob;
+      const info = FOOD[h.type];
+      ctx.fillStyle = h.state==='done' ? info.dc : info.c;
+      ctx.strokeStyle = h.state==='done' ? info.db : info.b;
+      ctx.lineWidth = 2;
+      if (h.type==='egg') {
+        ctx.beginPath(); ctx.ellipse(fx, fy, 10, 7, 0, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+      } else {
+        ctx.beginPath(); ctx.roundRect(fx-10, fy-5, 20, 10, 4); ctx.fill(); ctx.stroke();
+      }
+      if (h.state==='done') {
+        ctx.font='bold 9px Arial'; ctx.textAlign='center'; ctx.fillStyle='#fff';
+        ctx.fillText('✓', fx, fy+3);
+      }
+    }
+  }
+
+  // 背后金币
+  ctx.font='bold 11px Arial'; ctx.textAlign='center';
+  ctx.fillStyle=COLORS.gold; ctx.strokeStyle=COLORS.goldDark; ctx.lineWidth=1.5;
+  ctx.beginPath(); ctx.arc(s.x, s.y+28+bob, 9, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+  ctx.fillStyle=COLORS.goldDark; ctx.fillText('$', s.x, s.y+32+bob);
+
+  // "你"标识
+  ctx.fillStyle='rgba(255,80,80,0.9)';
+  ctx.beginPath(); ctx.roundRect(s.x-16, s.y-46+bob, 32, 18, 6); ctx.fill();
+  ctx.font='bold 11px Arial'; ctx.textAlign='center'; ctx.fillStyle='#fff';
+  ctx.fillText('🐱', s.x, s.y-33+bob);
+}
+
+// ===== 顾客 =====
+function drawCustomer(c) {
+  const s = toScreen(c.wx, c.wy);
+  const bob = Math.sin(c.bobPhase) * 2;
+
+  ctx.fillStyle='rgba(0,0,0,0.1)';
+  ctx.beginPath(); ctx.ellipse(s.x, s.y+10, 15, 6, 0, 0, Math.PI*2); ctx.fill();
+
+  ctx.fillStyle=c.color; ctx.strokeStyle='#fff4'; ctx.lineWidth=1;
+  ctx.beginPath(); ctx.ellipse(s.x, s.y+bob, 14, 18, 0, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+
+  ctx.fillStyle='#222';
+  ctx.beginPath(); ctx.arc(s.x-5, s.y-3+bob, 3, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(s.x+5, s.y-3+bob, 3, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle='#fff';
+  ctx.beginPath(); ctx.arc(s.x-4, s.y-4+bob, 1.5, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(s.x+6, s.y-4+bob, 1.5, 0, Math.PI*2); ctx.fill();
+
+  if (c.state==='waiting') {
+    ctx.fillStyle='rgba(255,255,255,0.97)'; ctx.strokeStyle='#D4A574'; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.ellipse(s.x, s.y-32+bob, 19, 16, 0, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(s.x-5, s.y-18+bob); ctx.lineTo(s.x+5, s.y-18+bob); ctx.lineTo(s.x, s.y-13+bob);
+    ctx.closePath(); ctx.fill();
+    ctx.font='17px Arial'; ctx.textAlign='center';
+    ctx.fillText(FOOD[c.type].emoji, s.x, s.y-28+bob);
+  }
+  if (c.state==='eating') {
+    ctx.fillStyle='rgba(255,200,80,0.5)';
+    ctx.beginPath(); ctx.ellipse(s.x, s.y-20+bob, 13, 9, 0, 0, Math.PI*2); ctx.fill();
+    ctx.font='bold 10px Arial'; ctx.textAlign='center'; ctx.fillStyle='#5D3A1A';
+    ctx.fillText('吃!', s.x, s.y-12+bob);
+  }
+}
+
+// ===== 员工 =====
+function drawEmployeeStaff() {
+  const s = toScreen(employee.wx, employee.wy);
+  const bob = Math.sin(employee.bobPhase) * 2;
+
+  ctx.fillStyle='rgba(0,0,0,0.1)';
+  ctx.beginPath(); ctx.ellipse(s.x, s.y+10, 14, 6, 0, 0, Math.PI*2); ctx.fill();
+
+  ctx.fillStyle=COLORS.staff; ctx.strokeStyle='#5A9BC0'; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.ellipse(s.x, s.y+bob, 14, 18, 0, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+
+  ctx.fillStyle='#222';
+  ctx.beginPath(); ctx.arc(s.x-5, s.y-4+bob, 3, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(s.x+5, s.y-4+bob, 3, 0, Math.PI*2); ctx.fill();
+
+  ctx.fillStyle=COLORS.staff;
+  ctx.beginPath(); ctx.ellipse(s.x, s.y-15+bob, 10, 5, 0, 0, Math.PI*2); ctx.fill();
+  ctx.fillRect(s.x-7, s.y-23+bob, 14, 10);
+
+  if (employee.holding) {
+    const fx=s.x, fy=s.y-30+bob;
+    const info=FOOD[employee.holding.type];
+    ctx.fillStyle=info.dc; ctx.strokeStyle=info.db; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.ellipse(fx, fy, 10, 7, 0, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+  }
+}
+
+// ===== 区域标签 =====
+function drawAreaLabels() {
+  const labels = [
+    {wx:21.5, wy:5.5, text:'🥚 食材区', color:'rgba(255,250,230,0.92)'},
+    {wx:4.5,  wy:5.5, text:'🍳 加工区', color:'rgba(255,250,230,0.92)'},
+    {wx:11,   wy:14,  text:'🛒 售卖区', color:'rgba(255,250,230,0.92)'},
+    {wx:11,   wy:12.5,text:'💺 等候区', color:'rgba(200,220,255,0.80)'},
+  ];
+  labels.forEach(l => {
+    const s = toScreen(l.wx, l.wy);
+    ctx.fillStyle = l.color;
+    ctx.beginPath(); ctx.roundRect(s.x-48, s.y-52, 96, 22, 8); ctx.fill();
+    ctx.strokeStyle='#D4A574'; ctx.lineWidth=1.5;
+    ctx.beginPath(); ctx.roundRect(s.x-48, s.y-52, 96, 22, 8); ctx.stroke();
+    ctx.font='bold 12px Microsoft YaHei'; ctx.textAlign='center'; ctx.fillStyle='#5D3A1A';
+    ctx.fillText(l.text, s.x, s.y-36);
+  });
+
+  // 升级提示
+  if (!upgrades.eggConveyor.unlocked && money >= 50) {
+    const ss = toScreen(10, 8);
+    ctx.fillStyle='rgba(255,215,0,0.92)';
+    ctx.beginPath(); ctx.roundRect(ss.x-90, ss.y-60, 180, 24, 8); ctx.fill();
+    ctx.font='bold 13px Microsoft YaHei'; ctx.textAlign='center'; ctx.fillStyle='#5D3A1A';
+    ctx.fillText('💡 攒够100解锁流水线!', ss.x, ss.y-43);
+  }
+}
+
+// ===== 主绘制 =====
+function draw() {
+  // 背景
+  ctx.fillStyle = '#87CEEB';
+  ctx.fillRect(0, 0, W, H);
+
+  // 先绘制所有地板
+  for (let wy = 0; wy < MAP_H; wy++) {
+    for (let wx = 0; wx < MAP_W; wx++) {
+      const tile = MAP[wy][wx];
+      const s = toScreen(wx + 0.5, wy + 0.5);
+      // 只绘制地板（可见的）
+      if (tile===0||tile===5||tile===7||tile===8) {
+        drawFloorTile(wx, wy, s, tile);
+      }
+    }
+  }
+
+  // 按 wy 排序所有可移动对象
+  const objects = [];
+  objects.push({wy: player.wy, draw: drawPlayer});
+  customers.forEach(c => objects.push({wy: c.wy, draw: ()=>drawCustomer(c)}));
+  if (upgrades.employee.unlocked) objects.push({wy: employee.wy, draw: drawEmployeeStaff});
+
+  // 逐层绘制：地板设施+站立对象
+  // 每列从前往后绘制
+  for (let col = 0; col < MAP_W; col++) {
+    // 先画这一列的固定物体（墙、售卖台、垃圾桶）
+    for (let wy = 0; wy < MAP_H; wy++) {
+      const tile = MAP[wy][col];
+      if (tile===1||tile===2||tile===4||tile===6) {
+        const s = toScreen(col+0.5, wy+0.5);
+        drawFloorTile(col, wy, s, tile);
+      }
+    }
+    // 再画站在这一列的对象
+    objects.filter(o => Math.floor(o.wy + 0.5) === col)
+      .forEach(o => o.draw());
+  }
+
+  // 剩余对象（不在整数列的）
+  objects.filter(o => {
+    const col = Math.floor(o.wy + 0.5);
+    return true; // 确保都画
+  }).forEach(o => o.draw());
+
+  // 重新按 wy 完整排序绘制（简化为统一处理）
+  // 绘制粒子
+  drawParticles();
+  // 区域标签
+  drawAreaLabels();
+}
+
+// ===== 教程 =====
+let tutStep = 0;
+const tut = [
+  '🐱 欢迎！你是图上的「🐱」标识，先按 WASD 走到【食材区】拿鸡蛋',
+  '🥚 站到鸡蛋旁，按「空格」拾取（最多3个摞起来）',
+  '🍳 走向左侧【加工区】的煎锅，再按「空格」放进去',
+  '🍳 煎到金黄后，按「空格」取出完成的煎蛋',
+  '🛒 走到下方【等候区】顾客前，按「1」给顾客',
+  '💰 顾客吃完会付钱！攒够100解锁流水线~',
+];
+function checkTutorial() {
+  if (tutStep===0 && player.wx > 19) tutStep=1;
+  if (tutStep===1 && player.held.length>0) tutStep=2;
+  if (tutStep===2 && stations.some(s=>s.state==='cooking')) tutStep=3;
+  if (tutStep===3 && servedCount>=1) tutStep=4;
+  if (tutStep===4 && (upgrades.eggConveyor.unlocked||upgrades.employee.unlocked)) tutStep=5;
+  const el = document.getElementById('tutorial');
+  if (tutStep < tut.length) {
+    el.textContent = tut[tutStep];
+    el.style.display = 'block';
+  } else {
+    el.style.display = 'none';
+  }
+}
+
+// ===== 更新 =====
+function update() {
+  // 移动
+  let mx=0, my=0;
+  if (keys['w']||keys['arrowup'])    my-=1;
+  if (keys['s']||keys['arrowdown'])  my+=1;
+  if (keys['a']||keys['arrowleft']) mx-=1;
+  if (keys['d']||keys['arrowright'])mx+=1;
+  if (mx||my) {
+    const len=Math.sqrt(mx*mx+my*my);
+    player.wx += (mx/len)*player.speed;
+    player.wy += (my/len)*player.speed;
+    player.wx = Math.max(0.5, Math.min(MAP_W-0.5, player.wx));
+    player.wy = Math.max(0.5, Math.min(MAP_H-0.5, player.wy));
+    // 碰撞墙
+    const tx=Math.floor(player.wx+0.3), ty=Math.floor(player.wy+0.3);
+    if (MAP[ty] && MAP[ty][tx]===1) {
+      player.wx -= (mx/len)*player.speed;
+      player.wy -= (my/len)*player.speed;
+    }
+    player.bobPhase += 0.25;
+  }
+
+  updateStations();
+  updateConveyor();
+  updateEmployee();
+  updateCustomers();
+  updateParticles();
+  checkUpgrades();
+  checkTutorial();
+}
+
+// ===== 启动 =====
+for (let i=0; i<3; i++) setTimeout(()=>spawnCustomer(), i*600);
+document.getElementById('tutorial').textContent = tut[0];
+document.getElementById('tutorial').style.display = 'block';
+requestAnimationFrame(function loop() { update(); draw(); requestAnimationFrame(loop); });
+</script>
+</body>
+</html>
